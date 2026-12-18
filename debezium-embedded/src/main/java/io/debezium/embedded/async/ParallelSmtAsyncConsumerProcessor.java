@@ -5,8 +5,10 @@
  */
 package io.debezium.embedded.async;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.RandomAccess;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -42,19 +44,21 @@ public class ParallelSmtAsyncConsumerProcessor extends AbstractRecordProcessor<S
     @Override
     public void processRecords(final List<SourceRecord> records) throws Exception {
         LOGGER.debug("Thread {} is submitting {} records for processing.", Thread.currentThread().getName(), records.size());
-        try (RecordFanOut.Batch<Void> batch = fanOut.fork(records, r -> transformation.apply(r))) {
+        // SourceTask.poll() may return a list which is not RandomAccess, in which case indexing it per record would be quadratic.
+        final List<SourceRecord> sourceRecords = records instanceof RandomAccess ? records : new ArrayList<>(records);
+        try (RecordFanOut.Batch<Void> batch = fanOut.fork(sourceRecords, r -> transformation.apply(r))) {
             LOGGER.trace("Waiting for the batch to finish processing.");
-            for (int i = 0; i < records.size(); i++) {
+            for (int i = 0; i < sourceRecords.size(); i++) {
                 try {
                     batch.get(i);
                 }
                 catch (ExecutionException e) {
                     if (e.getCause() instanceof StopEngineException) {
-                        committer.markProcessed(records.get(i));
+                        committer.markProcessed(sourceRecords.get(i));
                     }
                     throw e;
                 }
-                committer.markProcessed(records.get(i));
+                committer.markProcessed(sourceRecords.get(i));
             }
 
             LOGGER.trace("Marking batch as finished.");

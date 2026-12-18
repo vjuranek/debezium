@@ -8,6 +8,7 @@ package io.debezium.embedded.async;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.RandomAccess;
 import java.util.function.Function;
 
 import org.apache.kafka.connect.source.SourceRecord;
@@ -44,14 +45,16 @@ public class ParallelSmtAndConvertBatchProcessor<R> extends AbstractRecordProces
     @Override
     public void processRecords(final List<SourceRecord> records) throws Exception {
         LOGGER.debug("Thread {} is submitting {} records for processing.", Thread.currentThread().getName(), records.size());
-        try (RecordFanOut.Batch<R> batch = fanOut.fork(records, r -> new ProcessingCallables.TransformAndConvertRecord<R>(r, transformations, convertor))) {
+        // SourceTask.poll() may return a list which is not RandomAccess, in which case indexing it per record would be quadratic.
+        final List<SourceRecord> sourceRecords = records instanceof RandomAccess ? records : new ArrayList<>(records);
+        try (RecordFanOut.Batch<R> batch = fanOut.fork(sourceRecords, r -> new ProcessingCallables.TransformAndConvertRecord<R>(r, transformations, convertor))) {
             LOGGER.trace("Getting source records.");
-            final List<R> convertedRecords = new ArrayList<>(records.size());
-            for (int i = 0; i < records.size(); i++) {
+            final List<R> convertedRecords = new ArrayList<>(sourceRecords.size());
+            for (int i = 0; i < sourceRecords.size(); i++) {
                 convertedRecords.add(batch.get(i)); // we need the whole batch, eventually wait forever
             }
 
-            processBatch(processor, records, convertedRecords, committer, sourceCommitter);
+            processBatch(processor, sourceRecords, convertedRecords, committer, sourceCommitter);
         }
     }
 
