@@ -8,13 +8,13 @@ package io.debezium.embedded.async;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Future;
 import java.util.function.Function;
 
 import org.apache.kafka.connect.source.SourceRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.embedded.RecordFanOut;
 import io.debezium.engine.DebeziumEngine;
 
 /**
@@ -44,17 +44,15 @@ public class ParallelSmtAndConvertBatchProcessor<R> extends AbstractRecordProces
     @Override
     public void processRecords(final List<SourceRecord> records) throws Exception {
         LOGGER.debug("Thread {} is submitting {} records for processing.", Thread.currentThread().getName(), records.size());
-        final List<Future<R>> recordFutures = new ArrayList<>(records.size());
-        records.stream()
-                .forEachOrdered(r -> recordFutures.add(recordService.submit(new ProcessingCallables.TransformAndConvertRecord<R>(r, transformations, convertor))));
+        try (RecordFanOut.Batch<R> batch = fanOut.fork(records, r -> new ProcessingCallables.TransformAndConvertRecord<R>(r, transformations, convertor))) {
+            LOGGER.trace("Getting source records.");
+            final List<R> convertedRecords = new ArrayList<>(records.size());
+            for (int i = 0; i < records.size(); i++) {
+                convertedRecords.add(batch.get(i)); // we need the whole batch, eventually wait forever
+            }
 
-        LOGGER.trace("Getting source records.");
-        final List<R> convertedRecords = new ArrayList<>(recordFutures.size());
-        for (Future<R> f : recordFutures) {
-            convertedRecords.add(f.get()); // we need the whole batch, eventually wait forever
+            processBatch(processor, records, convertedRecords, committer, sourceCommitter);
         }
-
-        processBatch(processor, records, convertedRecords, committer, sourceCommitter);
     }
 
     public static <R> ParallelSmtAndConvertBatchProcessor<R> create(DebeziumEngine.RecordCommitter<R> committer,

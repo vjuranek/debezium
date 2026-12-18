@@ -5,10 +5,8 @@
  */
 package io.debezium.embedded.async;
 
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Future;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -16,6 +14,7 @@ import org.apache.kafka.connect.source.SourceRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.embedded.RecordFanOut;
 import io.debezium.engine.DebeziumEngine;
 import io.debezium.engine.StopEngineException;
 
@@ -42,30 +41,25 @@ public class ParallelSmtAndConvertConsumerProcessor<R> extends AbstractRecordPro
     @Override
     public void processRecords(final List<SourceRecord> records) throws Exception {
         LOGGER.debug("Thread {} is submitting {} records for processing.", Thread.currentThread().getName(), records.size());
-        final Future<R>[] recordFutures = new Future[records.size()];
-        Iterator<SourceRecord> recordsIterator = records.iterator();
-        for (int i = 0; recordsIterator.hasNext(); i++) {
-            recordFutures[i] = recordService.submit(new ProcessingCallables.TransformAndConvertRecord(recordsIterator.next(), transformations, convertor));
-        }
-
-        LOGGER.trace("Calling user consumer.");
-        recordsIterator = records.iterator();
-        for (int i = 0; recordsIterator.hasNext(); i++) {
-            R record = recordFutures[i].get();
-            if (record != null) {
-                try {
-                    processor.process(record);
+        try (RecordFanOut.Batch<R> batch = fanOut.fork(records, r -> new ProcessingCallables.TransformAndConvertRecord<R>(r, transformations, convertor))) {
+            LOGGER.trace("Calling user consumer.");
+            for (int i = 0; i < records.size(); i++) {
+                R record = batch.get(i);
+                if (record != null) {
+                    try {
+                        processor.process(record);
+                    }
+                    catch (StopEngineException e) {
+                        committer.markProcessed(records.get(i));
+                        throw e;
+                    }
                 }
-                catch (StopEngineException e) {
-                    committer.markProcessed(recordsIterator.next());
-                    throw e;
-                }
+                committer.markProcessed(records.get(i));
             }
-            committer.markProcessed(recordsIterator.next());
-        }
 
-        LOGGER.trace("Marking batch as finished.");
-        committer.markBatchFinished();
+            LOGGER.trace("Marking batch as finished.");
+            committer.markBatchFinished();
+        }
     }
 
     public static <R> ParallelSmtAndConvertConsumerProcessor<R> create(

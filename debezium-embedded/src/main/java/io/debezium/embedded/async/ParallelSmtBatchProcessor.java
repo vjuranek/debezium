@@ -8,12 +8,12 @@ package io.debezium.embedded.async;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.Future;
 
 import org.apache.kafka.connect.source.SourceRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.embedded.RecordFanOut;
 import io.debezium.embedded.async.AbstractRecordProcessor.BatchProcessor.ObservableProcessor;
 import io.debezium.engine.DebeziumEngine;
 
@@ -37,16 +37,15 @@ public class ParallelSmtBatchProcessor extends AbstractRecordProcessor<SourceRec
     @Override
     public void processRecords(final List<SourceRecord> records) throws Exception {
         LOGGER.debug("Thread {} is submitting {} records for processing.", Thread.currentThread().getName(), records.size());
-        final List<Future<SourceRecord>> recordFutures = new ArrayList<>(records.size());
-        records.stream().forEachOrdered(r -> recordFutures.add(recordService.submit(new ProcessingCallables.TransformRecord(r, transformations))));
+        try (RecordFanOut.Batch<SourceRecord> batch = fanOut.fork(records, r -> new ProcessingCallables.TransformRecord(r, transformations))) {
+            LOGGER.trace("Thread {} is getting source records.", Thread.currentThread().getName());
+            final List<SourceRecord> transformedRecords = new ArrayList<>(records.size());
+            for (int i = 0; i < records.size(); i++) {
+                transformedRecords.add(batch.get(i)); // we need the whole batch, eventually wait forever
+            }
 
-        LOGGER.trace("Thread {} is getting source records.", Thread.currentThread().getName());
-        final List<SourceRecord> transformedRecords = new ArrayList<>(recordFutures.size());
-        for (Future<SourceRecord> f : recordFutures) {
-            transformedRecords.add(f.get()); // we need the whole batch, eventually wait forever
+            processBatch(processor, records, transformedRecords, committer, committer);
         }
-
-        processBatch(processor, records, transformedRecords, committer, committer);
     }
 
     public static <R> ParallelSmtBatchProcessor create(DebeziumEngine.RecordCommitter<SourceRecord> committer,

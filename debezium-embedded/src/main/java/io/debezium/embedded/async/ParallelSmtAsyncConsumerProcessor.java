@@ -5,11 +5,9 @@
  */
 package io.debezium.embedded.async;
 
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -17,6 +15,7 @@ import org.apache.kafka.connect.source.SourceRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.embedded.RecordFanOut;
 import io.debezium.embedded.Transformations;
 import io.debezium.engine.DebeziumEngine;
 import io.debezium.engine.StopEngineException;
@@ -43,29 +42,24 @@ public class ParallelSmtAsyncConsumerProcessor extends AbstractRecordProcessor<S
     @Override
     public void processRecords(final List<SourceRecord> records) throws Exception {
         LOGGER.debug("Thread {} is submitting {} records for processing.", Thread.currentThread().getName(), records.size());
-        final Future<Void>[] recordFutures = new Future[records.size()];
-        Iterator<SourceRecord> recordsIterator = records.iterator();
-        for (int i = 0; recordsIterator.hasNext(); i++) {
-            recordFutures[i] = recordService.submit(transformation.apply(recordsIterator.next()));
-        }
-
-        LOGGER.trace("Waiting for the batch to finish processing.");
-        recordsIterator = records.iterator();
-        for (int i = 0; recordsIterator.hasNext(); i++) {
-            try {
-                recordFutures[i].get();
-            }
-            catch (ExecutionException e) {
-                if (e.getCause() instanceof StopEngineException) {
-                    committer.markProcessed(recordsIterator.next());
+        try (RecordFanOut.Batch<Void> batch = fanOut.fork(records, r -> transformation.apply(r))) {
+            LOGGER.trace("Waiting for the batch to finish processing.");
+            for (int i = 0; i < records.size(); i++) {
+                try {
+                    batch.get(i);
                 }
-                throw e;
+                catch (ExecutionException e) {
+                    if (e.getCause() instanceof StopEngineException) {
+                        committer.markProcessed(records.get(i));
+                    }
+                    throw e;
+                }
+                committer.markProcessed(records.get(i));
             }
-            committer.markProcessed(recordsIterator.next());
-        }
 
-        LOGGER.trace("Marking batch as finished.");
-        committer.markBatchFinished();
+            LOGGER.trace("Marking batch as finished.");
+            committer.markBatchFinished();
+        }
     }
 
     public static <R> ParallelSmtAsyncConsumerProcessor create(DebeziumEngine.RecordCommitter<SourceRecord> committer,

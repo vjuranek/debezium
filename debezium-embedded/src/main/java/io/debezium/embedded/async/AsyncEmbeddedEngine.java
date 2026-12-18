@@ -57,6 +57,8 @@ import io.debezium.embedded.EmbeddedEngineChangeEvent;
 import io.debezium.embedded.EmbeddedEngineConfig;
 import io.debezium.embedded.EmbeddedEngineSignaler;
 import io.debezium.embedded.EngineLoggingContext;
+import io.debezium.embedded.ExecutorServiceFanOut;
+import io.debezium.embedded.RecordFanOut;
 import io.debezium.embedded.Transformations;
 import io.debezium.engine.DebeziumEngine;
 import io.debezium.engine.StopEngineException;
@@ -117,6 +119,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
     private final ThreadLocal<Boolean> pollingThread = ThreadLocal.withInitial(() -> false);
     private final ExecutorService taskService;
     private final ExecutorService recordService;
+    private final RecordFanOut recordFanOut;
     private final Lock offsetCommitLock = new ReentrantLock();
     // A latch to make sure close() method finishes before we call completion callback, see also DBZ-7496.
     private final CountDownLatch shutDownLatch = new CountDownLatch(1);
@@ -172,6 +175,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         else {
             recordService = Executors.newFixedThreadPool(computeRecordThreads(processingThreads));
         }
+        this.recordFanOut = new ExecutorServiceFanOut(recordService);
 
         // Validate provided config and prepare Kafka worker config needed for Kafka stuff, like e.g. OffsetStore.
         if (!this.config.validateAndRecord(AsyncEngineConfig.CONNECTOR_FIELDS, LOGGER::error)) {
@@ -539,7 +543,7 @@ public final class AsyncEmbeddedEngine<R> implements DebeziumEngine<R>, AsyncEng
         try {
             for (EngineSourceTask task : tasks) {
                 final RecordProcessor<?> processor = createRecordProcessor(processorClassName, task);
-                processor.initialize(recordService, transformations);
+                processor.initialize(recordFanOut, transformations);
                 synchronized (pollingFutures) {
                     pollingFutures.add(taskCompletionService.submit(new PollRecords(task, processor, state, pollingThread)));
                 }

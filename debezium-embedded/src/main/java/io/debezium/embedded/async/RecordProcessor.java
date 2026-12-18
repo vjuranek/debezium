@@ -11,6 +11,7 @@ import java.util.concurrent.ExecutorService;
 import org.apache.kafka.connect.source.SourceRecord;
 
 import io.debezium.common.annotation.Incubating;
+import io.debezium.embedded.RecordFanOut;
 import io.debezium.embedded.Transformations;
 import io.debezium.engine.DebeziumEngine;
 
@@ -29,8 +30,24 @@ public interface RecordProcessor<R> {
      *
      * @param recordService {@link ExecutorService} which allows to run processing of individual records in parallel.
      * @param transformations chain of transformations to be applied on every individual record.
+     * @deprecated the engine initializes the processor via {@link #initialize(RecordFanOut, Transformations)}, which also allows to cancel
+     * the record tasks of an aborted batch. Implement that method instead.
      */
-    void initialize(ExecutorService recordService, Transformations transformations);
+    @Deprecated
+    default void initialize(ExecutorService recordService, Transformations transformations) {
+    }
+
+    /**
+     * Initialize the processor with objects created and managed by {@link DebeziumEngine}, which are needed for records processing.
+     * The default implementation delegates to the deprecated {@link #initialize(ExecutorService, Transformations)} method with the executor of the
+     * given {@link RecordFanOut}, so that a processor written against the old SPI keeps working.
+     *
+     * @param fanOut {@link RecordFanOut} which allows to run processing of individual records in parallel.
+     * @param transformations chain of transformations to be applied on every individual record.
+     */
+    default void initialize(RecordFanOut fanOut, Transformations transformations) {
+        initialize(fanOut.executorService(), transformations);
+    }
 
     /**
      * Processes a batch of records provided by the source connector.

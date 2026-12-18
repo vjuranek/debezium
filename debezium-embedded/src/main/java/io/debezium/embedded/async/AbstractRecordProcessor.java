@@ -14,6 +14,8 @@ import org.apache.kafka.connect.source.SourceRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import io.debezium.embedded.ExecutorServiceFanOut;
+import io.debezium.embedded.RecordFanOut;
 import io.debezium.embedded.Transformations;
 import io.debezium.engine.DebeziumEngine;
 
@@ -23,11 +25,21 @@ import io.debezium.engine.DebeziumEngine;
  */
 public abstract class AbstractRecordProcessor<R> implements RecordProcessor<R> {
     protected ExecutorService recordService;
+    protected RecordFanOut fanOut;
     protected Transformations transformations;
 
     @Override
+    @SuppressWarnings("deprecation")
     public void initialize(final ExecutorService recordService, final Transformations transformations) {
         this.recordService = recordService;
+        this.fanOut = new ExecutorServiceFanOut(recordService);
+        this.transformations = transformations;
+    }
+
+    @Override
+    public void initialize(final RecordFanOut fanOut, final Transformations transformations) {
+        this.fanOut = fanOut;
+        this.recordService = fanOut.executorService();
         this.transformations = transformations;
     }
 
