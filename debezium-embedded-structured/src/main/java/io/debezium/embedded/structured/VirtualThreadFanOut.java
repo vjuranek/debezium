@@ -15,6 +15,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 import org.apache.kafka.connect.source.SourceRecord;
 
@@ -27,14 +28,23 @@ public final class VirtualThreadFanOut implements RecordFanOut, AutoCloseable {
 
     private final ExecutorService executor;
     private final Semaphore permits;
+    private final UnaryOperator<Callable<?>> taskDecorator;
 
     public VirtualThreadFanOut(String engineName, int concurrency) {
+        this(engineName, concurrency, UnaryOperator.identity());
+    }
+
+    /**
+     * @param taskDecorator wraps every submitted record task, e.g. to bind a {@link ScopedValue} around it
+     */
+    public VirtualThreadFanOut(String engineName, int concurrency, UnaryOperator<Callable<?>> taskDecorator) {
         if (concurrency <= 0) {
             throw new IllegalArgumentException("Concurrency must be positive, but was " + concurrency);
         }
         final ThreadFactory factory = Thread.ofVirtual().name("debezium-" + engineName + "-record-", 0).factory();
         this.executor = Executors.newThreadPerTaskExecutor(factory);
         this.permits = new Semaphore(concurrency);
+        this.taskDecorator = taskDecorator;
     }
 
     @Override
@@ -43,12 +53,13 @@ public final class VirtualThreadFanOut implements RecordFanOut, AutoCloseable {
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public <T> Batch<T> fork(List<SourceRecord> records, Function<SourceRecord, Callable<T>> taskFactory) {
         final List<Future<T>> futures = new ArrayList<>(records.size());
         try {
             for (SourceRecord record : records) {
                 final Callable<T> task = taskFactory.apply(record);
-                futures.add(executor.submit(() -> {
+                final Callable<T> permitted = () -> {
                     permits.acquire();
                     try {
                         return task.call();
@@ -56,7 +67,8 @@ public final class VirtualThreadFanOut implements RecordFanOut, AutoCloseable {
                     finally {
                         permits.release();
                     }
-                }));
+                };
+                futures.add(executor.submit((Callable<T>) taskDecorator.apply(permitted)));
             }
         }
         catch (RuntimeException | Error e) {

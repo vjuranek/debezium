@@ -196,11 +196,7 @@ public abstract class AbstractEmbeddedEngine<R> implements DebeziumEngine<R> {
 
             // Check the state first - if the polling was stopped by calling close() method (not by throwing StopEngineException),
             // engine is already in STOPPING state.
-            if (EngineState.canBeStopped(getEngineState())) {
-                LOGGER.debug("Stopping " + getClass().getName());
-                setEngineState(EngineState.POLLING_TASKS, EngineState.STOPPING);
-                performShutdown(EngineState.POLLING_TASKS);
-            }
+            shutdownAfterPolling();
         }
         catch (Throwable t) {
             exitError = t;
@@ -208,6 +204,20 @@ public abstract class AbstractEmbeddedEngine<R> implements DebeziumEngine<R> {
         }
         finally {
             finishShutDown(exitError);
+        }
+    }
+
+    /**
+     * Called on the engine thread when the polling has finished, to shut the engine down.
+     * The default implementation does nothing when close() has already taken the shutdown over,
+     * which is the case when close() performs the shutdown on the calling thread.
+     * An engine whose close() only requests the shutdown must override this and always perform it.
+     */
+    protected void shutdownAfterPolling() {
+        if (EngineState.canBeStopped(getEngineState())) {
+            LOGGER.debug("Stopping " + getClass().getName());
+            setEngineState(EngineState.POLLING_TASKS, EngineState.STOPPING);
+            performShutdown(EngineState.POLLING_TASKS);
         }
     }
 
@@ -916,7 +926,7 @@ public abstract class AbstractEmbeddedEngine<R> implements DebeziumEngine<R> {
      * The only exception is catching {@link StopEngineException}, which also leads to finishing the polling loop,
      * but in this case the shutdown is graceful.
      */
-    protected static class PollRecords extends RetryingCallable<Void> {
+    public static class PollRecords extends RetryingCallable<Void> {
         final EngineSourceTask task;
         final RecordProcessor processor;
         final BooleanSupplier keepPolling;
@@ -924,8 +934,8 @@ public abstract class AbstractEmbeddedEngine<R> implements DebeziumEngine<R> {
         final Runnable onPollingThreadEnd;
         private final SourceRecordCommitter committer;
 
-        PollRecords(final EngineSourceTask task, final RecordProcessor processor, final BooleanSupplier keepPolling,
-                    final Runnable onPollingThreadStart, final Runnable onPollingThreadEnd) {
+        public PollRecords(final EngineSourceTask task, final RecordProcessor processor, final BooleanSupplier keepPolling,
+                           final Runnable onPollingThreadStart, final Runnable onPollingThreadEnd) {
             super(Configuration.from(task.context().config()).getInteger(EmbeddedEngineConfig.ERRORS_MAX_RETRIES));
             this.task = task;
             this.processor = processor;
