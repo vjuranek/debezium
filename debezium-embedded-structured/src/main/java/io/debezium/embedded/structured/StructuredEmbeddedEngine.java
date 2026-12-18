@@ -21,6 +21,8 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -65,6 +67,10 @@ public final class StructuredEmbeddedEngine<R> extends AbstractEmbeddedEngine<R>
     private final CountDownLatch pollingShouldEnd = new CountDownLatch(1);
     private final ThreadFactory threadFactory;
     private final VirtualThreadFanOut recordFanOut;
+    private final ReentrantLock batchLock = new ReentrantLock();
+    private final Condition noBatchInFlight = batchLock.newCondition();
+    /** The number of the polled batches which are being processed right now, guarded by {@link #batchLock}. */
+    private int batchesInFlight;
     /** Set by close() when it leaves the teardown to the engine thread, which therefore has to do it even if the polling fails. */
     private volatile boolean teardownLeftToEngineThread;
 
@@ -98,7 +104,8 @@ public final class StructuredEmbeddedEngine<R> extends AbstractEmbeddedEngine<R>
         final int recordThreads = processingThreads == null || processingThreads.isBlank()
                 ? AsyncEngineConfig.AVAILABLE_CORES
                 : computeRecordThreads(processingThreads);
-        this.recordFanOut = new VirtualThreadFanOut(engineName, recordThreads, StructuredEmbeddedEngine::insideEngine);
+        this.recordFanOut = new VirtualThreadFanOut(engineName, recordThreads, StructuredEmbeddedEngine::insideEngine,
+                () -> getEngineState() != EngineState.POLLING_TASKS);
     }
 
     @Override
@@ -187,23 +194,27 @@ public final class StructuredEmbeddedEngine<R> extends AbstractEmbeddedEngine<R>
             performShutdown(engineState);
             return;
         }
-        if (INSIDE_ENGINE.isBound()) {
+        if (INSIDE_ENGINE.isBound() || Thread.currentThread() == ownerThread.get()) {
             // Called from one of the engine's own threads, e.g. by a ShutdownStrategy evaluated while a record
-            // is being processed. Returning at once lets that thread finish, which lets the polling loop exit,
-            // which lets the engine thread run the teardown. Waiting here would wait for this very thread.
+            // is being processed, or by a connector callback. Returning at once lets that thread finish, which lets the polling
+            // loop exit, which lets the engine thread run the teardown. Waiting here would wait for this very thread.
             return;
         }
-        awaitShutdown();
+        if (!awaitShutdown()) {
+            // A thread which cannot be interrupted, e.g. a consumer blocked on a lock, keeps the polling scope open and so the engine
+            // thread never reaches the teardown. Do it here, the same way the async engine stops the tasks after the timeout.
+            LOGGER.warn("The engine has not shut down within the task management timeout, stopping the tasks anyway.");
+            performShutdown(engineState);
+        }
     }
 
-    private void awaitShutdown() {
+    private boolean awaitShutdown() {
         try {
-            if (!shutDownLatch.await(config.getLong(AsyncEngineConfig.TASK_MANAGEMENT_TIMEOUT_MS), TimeUnit.MILLISECONDS)) {
-                LOGGER.warn("The engine has not shut down within the task management timeout.");
-            }
+            return shutDownLatch.await(config.getLong(AsyncEngineConfig.TASK_MANAGEMENT_TIMEOUT_MS), TimeUnit.MILLISECONDS);
         }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return true;
         }
     }
 
@@ -283,6 +294,11 @@ public final class StructuredEmbeddedEngine<R> extends AbstractEmbeddedEngine<R>
     protected void runTasksPolling(final List<EngineSourceTask> tasks) throws Exception {
         LOGGER.debug("Calling connector callback before starting polling.");
         connectorCallback.ifPresent(ConnectorCallback::pollingStarted);
+        if (getEngineState() != EngineState.POLLING_TASKS) {
+            // The callback has closed the engine, so there is nothing to poll and the polling has never really started.
+            LOGGER.debug("Engine stopped in the polling started callback, polling is skipped.");
+            return;
+        }
 
         LOGGER.debug("Starting tasks polling.");
         final String processorClassName = selectRecordProcessor();
@@ -294,13 +310,22 @@ public final class StructuredEmbeddedEngine<R> extends AbstractEmbeddedEngine<R>
                         subtask -> subtask.state() == StructuredTaskScope.Subtask.State.SUCCESS && subtask.get() == SHUTDOWN_SENTINEL),
                 cf -> cf.withName("task-poll").withThreadFactory(threadFactory))) {
 
-            scope.fork(insideEngine(() -> supervisePolling(allPollingLoopsFinished)));
+            scope.fork(insideEngine(this::supervisePolling));
 
             for (EngineSourceTask task : tasks) {
                 final RecordProcessor<?> processor = createRecordProcessor(processorClassName, task);
                 processor.initialize(recordFanOut(), transformations);
+                final RecordProcessor<?> trackedProcessor = records -> {
+                    batchStarted();
+                    try {
+                        processor.processRecords(records);
+                    }
+                    finally {
+                        batchFinished();
+                    }
+                };
                 // The two thread hooks are empty: they run once per retry attempt, so they cannot count a batch.
-                final Callable<Void> poll = new PollRecords(task, processor, () -> getEngineState() == EngineState.POLLING_TASKS, () -> {
+                final Callable<Void> poll = new PollRecords(task, trackedProcessor, () -> getEngineState() == EngineState.POLLING_TASKS, () -> {
                 }, () -> {
                 });
                 polls.add(scope.fork(insideEngine(() -> {
@@ -326,24 +351,65 @@ public final class StructuredEmbeddedEngine<R> extends AbstractEmbeddedEngine<R>
 
     /**
      * Waits until a shutdown is requested or every polling loop has finished on its own, and then gives the
-     * loops a grace period to finish the batch they are processing and to commit its offsets.
+     * batches which are being processed a grace period to finish and to commit their offsets.
+     * A loop which is not processing a batch is idle, most likely blocked in SourceTask.poll(), so there is nothing to wait for.
      * Returning the sentinel cancels the scope, which interrupts any loop still blocked in SourceTask.poll()
      * and waits for it. That is what makes "polling has stopped" true at the end of the scope, which in turn
      * is what stops a task from being stopped while a polling thread is still advancing its offsets.
      */
-    private Object supervisePolling(final CountDownLatch allPollingLoopsFinished) throws InterruptedException {
+    private Object supervisePolling() throws InterruptedException {
         pollingShouldEnd.await();
-        allPollingLoopsFinished.await(config.getLong(AsyncEngineConfig.RECORD_PROCESSING_SHUTDOWN_TIMEOUT_MS), TimeUnit.MILLISECONDS);
+        awaitNoBatchInFlight(TimeUnit.MILLISECONDS.toNanos(config.getLong(AsyncEngineConfig.RECORD_PROCESSING_SHUTDOWN_TIMEOUT_MS)));
         return SHUTDOWN_SENTINEL;
     }
 
+    private void batchStarted() {
+        batchLock.lock();
+        try {
+            batchesInFlight++;
+        }
+        finally {
+            batchLock.unlock();
+        }
+    }
+
+    private void batchFinished() {
+        batchLock.lock();
+        try {
+            if (--batchesInFlight == 0) {
+                noBatchInFlight.signalAll();
+            }
+        }
+        finally {
+            batchLock.unlock();
+        }
+    }
+
+    private void awaitNoBatchInFlight(long timeoutNanos) throws InterruptedException {
+        batchLock.lock();
+        try {
+            long remaining = timeoutNanos;
+            while (batchesInFlight > 0 && remaining > 0) {
+                remaining = noBatchInFlight.awaitNanos(remaining);
+            }
+        }
+        finally {
+            batchLock.unlock();
+        }
+    }
+
+    /**
+     * Fails with the first failure of a polling loop. A loop which was interrupted after the shutdown had been requested is not a failure,
+     * but a loop which ends with an {@link InterruptedException} of its own accord, e.g. thrown by the task, is.
+     */
     private void propagateFirstPollingFailure(final List<StructuredTaskScope.Subtask<Object>> polls) throws ExecutionException {
+        final boolean shutdownRequested = getEngineState() != EngineState.POLLING_TASKS;
         for (var poll : polls) {
             if (poll.state() != StructuredTaskScope.Subtask.State.FAILED) {
                 continue;
             }
             final Throwable exception = poll.exception();
-            if (exception instanceof InterruptedException || exception instanceof CancellationException) {
+            if (exception instanceof CancellationException || (shutdownRequested && exception instanceof InterruptedException)) {
                 LOGGER.info("Task interrupted while polling.");
                 continue;
             }
