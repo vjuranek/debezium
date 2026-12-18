@@ -689,5 +689,11 @@
                 </plugins>
             </build>
         </profile>
+        <profile>
+            <id>structured-engine</id>
+            <modules>
+                <module>debezium-embedded-structured</module>
+            </modules>
+        </profile>
     </profiles>
 </project>
