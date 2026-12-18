@@ -5,42 +5,16 @@
  */
 package io.debezium.embedded.async;
 
-import java.io.IOException;
-import java.util.function.Consumer;
-
-import org.apache.kafka.connect.source.SourceTask;
-
-import io.debezium.embedded.TestingDebeziumEngine;
+import io.debezium.embedded.TestingEmbeddedEngine;
 
 /**
- * Implementation of {@link TestingDebeziumEngine} for {@link AsyncEngineConfig}.
+ * Implementation of {@link TestingEmbeddedEngine} for {@link AsyncEmbeddedEngine}.
  *
  * @author vjuranek
  */
-public class TestingAsyncEmbeddedEngine<T> implements TestingDebeziumEngine<T> {
-    private final AsyncEmbeddedEngine<T> engine;
+public class TestingAsyncEmbeddedEngine<T> extends TestingEmbeddedEngine<T> {
 
     public TestingAsyncEmbeddedEngine(AsyncEmbeddedEngine<T> engine) {
-        this.engine = engine;
-    }
-
-    @Override
-    public void run() {
-        engine.run();
-    }
-
-    @Override
-    public void close() throws IOException {
-        engine.close();
-    }
-
-    @Override
-    public void runWithTask(Consumer<SourceTask> consumer) {
-        engine.runWithTask(consumer);
-    }
-
-    @Override
-    public Signaler getSignaler() {
-        return engine.getSignaler();
+        super(engine);
     }
 }
