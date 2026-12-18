@@ -355,7 +355,7 @@ public abstract class AbstractEmbeddedEngineContractTest {
         props.put(EmbeddedEngineConfig.CONNECTOR_CLASS.name(), DebeziumAsyncEngineTestUtils.InterruptedConnector.class.getName());
         props.put(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, OFFSET_STORE_PATH.toAbsolutePath().toString());
         props.put(SimpleSourceConnector.BATCH_COUNT, 1);
-        props.put("task.management.timeout.ms", "10");
+        props.put(AsyncEngineConfig.TASK_MANAGEMENT_TIMEOUT_MS.name(), "10");
 
         CountDownLatch callbackLatch = new CountDownLatch(1);
 
@@ -451,7 +451,7 @@ public abstract class AbstractEmbeddedEngineContractTest {
         props.put(EmbeddedEngineConfig.CONNECTOR_CLASS.name(), WaitInTaskStartConnector.class.getName());
         props.put(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, OFFSET_STORE_PATH.toAbsolutePath().toString());
         props.put(SimpleSourceConnector.BATCH_COUNT, 1);
-        props.put("task.management.timeout.ms", "10");
+        props.put(AsyncEngineConfig.TASK_MANAGEMENT_TIMEOUT_MS.name(), "10");
 
         CountDownLatch taskStartingLatch = new CountDownLatch(1);
         CountDownLatch enginStopLatch = new CountDownLatch(1);
@@ -495,7 +495,7 @@ public abstract class AbstractEmbeddedEngineContractTest {
         props.put(EmbeddedEngineConfig.CONNECTOR_CLASS.name(), DebeziumAsyncEngineTestUtils.NoOpConnector.class.getName());
         props.put(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, OFFSET_STORE_PATH.toAbsolutePath().toString());
         props.put(SimpleSourceConnector.BATCH_COUNT, 1);
-        props.put("task.management.timeout.ms", "10");
+        props.put(AsyncEngineConfig.TASK_MANAGEMENT_TIMEOUT_MS.name(), "10");
 
         DebeziumEngine.Builder<SourceRecord> builder = engineBuilder();
         engine = builder
@@ -535,7 +535,7 @@ public abstract class AbstractEmbeddedEngineContractTest {
         props.setProperty(StandaloneConfig.OFFSET_STORAGE_FILE_FILENAME_CONFIG, OFFSET_STORE_PATH.toAbsolutePath().toString());
 
         // short timeout so the engine gives up on the starved stop callable quickly
-        props.setProperty("task.management.timeout.ms", "1000");
+        props.setProperty(AsyncEngineConfig.TASK_MANAGEMENT_TIMEOUT_MS.name(), "1000");
 
         DebeziumAsyncEngineTestUtils.StopTrackingTask.stopInvoked.set(false);
 
