@@ -5,7 +5,7 @@
  */
 package io.debezium.engine.source;
 
-import io.debezium.embedded.async.AsyncEmbeddedEngine;
+import io.debezium.embedded.async.AbstractEmbeddedEngine;
 import io.debezium.spi.storage.OffsetStorageReader;
 import io.debezium.spi.storage.OffsetStorageWriter;
 import io.debezium.spi.storage.OffsetStore;
@@ -17,12 +17,12 @@ import io.debezium.spi.storage.OffsetStore;
  */
 public class EngineSourceConnectorContext implements DebeziumSourceConnectorContext {
 
-    private final AsyncEmbeddedEngine engine;
+    private final AbstractEmbeddedEngine engine;
     private final OffsetStore offsetStore;
     private final OffsetStorageReader offsetReader;
     private final OffsetStorageWriter offsetWriter;
 
-    public EngineSourceConnectorContext(final AsyncEmbeddedEngine engine, final OffsetStore offsetStore, final OffsetStorageReader offsetReader,
+    public EngineSourceConnectorContext(final AbstractEmbeddedEngine engine, final OffsetStore offsetStore, final OffsetStorageReader offsetReader,
                                         final OffsetStorageWriter offsetWriter) {
         this.engine = engine;
         this.offsetStore = offsetStore;
